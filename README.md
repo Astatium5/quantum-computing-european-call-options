@@ -1,96 +1,160 @@
-# Quantum Option Pricing (CSCI 5244 Final Project)
+# Quantum Option Pricing
 
-## 📌 Project Overview
+[![Python 3.11](https://img.shields.io/badge/Python-3.11-blue.svg)](https://www.python.org/downloads/release/python-3110/)
+[![Qiskit](https://img.shields.io/badge/Qiskit-1.0+-blueviolet.svg)](https://qiskit.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-This repository contains the final project for **CSCI 5244: Quantum Computation and Information**.
+> **CSCI 5244: Quantum Computation and Information — Final Project**
 
-The goal of this project is to reproduce the methodology of the paper **"Option Pricing using Quantum Computers"** (Stamatopoulos et al., 2019). We implement an end-to-end workflow—from financial theory to quantum hardware execution—using Qiskit.
+## Project Overview
 
-The project benchmarks **Quantum Amplitude Estimation (QAE)** against **Classical Monte Carlo** methods to investigate the theoretical quadratic speedup in pricing European Call Options.
+This project implements **Quantum Amplitude Estimation (QAE)** for pricing European Call Options, reproducing and extending the methodology from ["Option Pricing using Quantum Computers" (Stamatopoulos et al., 2019)](https://arxiv.org/abs/1905.02666).
 
-## 📂 Repository Structure
+### Key Highlights
 
-* `Option_Pricing.ipynb`: The main notebook containing:
-    1. **Financial Model:** Setup of Black-Scholes parameters and Log-Normal distribution.
-    2. **Classical Benchmark:** A full Monte Carlo simulation implemented in NumPy.
-    3. **Quantum Simulation:** Qiskit implementation of QAE.
-    4. **Hardware Execution:** Code to run simplified circuits on real IBM Quantum hardware.
-    5. **Analysis:** Convergence plots comparing $O(M^{-1})$ vs $O(M^{-1/2})$ scaling.
-* `environment.yml`: Configuration file to replicate the exact Python environment (Conda).
+- **End-to-end workflow**: From Black-Scholes financial model to IBM Quantum hardware execution
+- **Quadratic speedup demonstration**: Convergence analysis showing $O(M^{-1})$ vs $O(M^{-1/2})$ scaling
+- **NISQ-compatible**: Tested on real IBM Quantum hardware with noise analysis
+- **Modular architecture**: Reusable utility library for quantum finance experiments
 
-## 🎯 Project Objectives
+---
 
-### 1. Theory & Implementation
+## Technical Architecture
 
-**Goal:** Map the spot price of an asset to a quantum state using a `LogNormalDistribution` circuit and encode the option payoff into qubit amplitudes.
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    Black-Scholes Model                          │
+│                (S₀, K, r, σ, T parameters)                      │
+└─────────────────────────┬───────────────────────────────────────┘
+                          ▼
+┌─────────────────────────────────────────────────────────────────┐
+│              LogNormal Distribution Circuit                      │
+│         (Encodes price distribution into qubit amplitudes)       │
+└─────────────────────────┬───────────────────────────────────────┘
+                          ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                 Payoff Encoding (RY rotations)                   │
+│              (Maps max(S-K, 0) to objective qubit)               │
+└─────────────────────────┬───────────────────────────────────────┘
+                          ▼
+┌──────────────────────────────────────────────────────────────────┐
+│         Iterative Amplitude Estimation (IAE)                     │
+│    (Estimates E[payoff] with O(1/M) convergence)                 │
+└──────────────────────────────────────────────────────────────────┘
+```
 
-### 2. Convergence Analysis (Simulation)
+**Algorithm**: We use **Iterative Amplitude Estimation (IAE)** which avoids Quantum Phase Estimation, making it more suitable for NISQ devices with limited coherence times.
 
-**Goal:** Compare the error scaling of the two methods to demonstrate the theoretical quantum advantage:
+---
 
-* **Classical Monte Carlo:** Expected error scaling $\epsilon \propto \frac{1}{\sqrt{M}}$
-* **Quantum Amplitude Estimation:** Expected error scaling $\epsilon \propto \frac{1}{M}$ (Quadratic Speedup)
+## Results Summary
 
-### 3. Hardware Limitations
+### Convergence Analysis
 
-**Goal:** Execute a simplified version of the algorithm on the **IBM Quantum** backend to analyze the impact of noise (decoherence and gate errors) on deep amplitude estimation circuits in the NISQ era.
+The core result of this project: demonstrating the theoretical quadratic speedup of QAE over classical Monte Carlo.
 
-## ⚙️ Setup & Installation
+![Convergence Comparison](results/convergence_classical_vs_iae.png)
 
-We use **Conda** to ensure a stable, reproducible environment using the provided `environment.yml` file.
+*This log-log plot shows error vs computational budget. Classical MC scales as $O(M^{-1/2})$ (dashed line), while IAE achieves $O(M^{-1})$ scaling (solid line) — a quadratic improvement.*
 
-1. **Clone the repository:**
+| Method | Convergence Rate | Description |
+|--------|-----------------|-------------|
+| Classical Monte Carlo | $O(M^{-1/2})$ | Standard sampling error scaling |
+| Quantum Amplitude Estimation | $O(M^{-1})$ | Quadratic speedup achieved |
 
-    ```bash
-    git clone [https://github.com/Astatium5/Quantum-Option-Pricing.git](https://github.com/Astatium5/Quantum-Option-Pricing.git)
-    cd Quantum-Option-Pricing
-    ```
+---
 
-2. **Create the environment:**
-    This command reads `environment.yml`, installs Python 3.11, and sets up all required libraries automatically.
+### Price Estimation Comparison
 
-    ```bash
-    conda env create -f environment.yml
-    ```
+![Price Estimates](results/price_forest_with_baseline.png)
 
-3. **Activate the environment:**
+*Comparison of price estimates from different methods. The dashed line shows the exact discretized baseline. Note the tighter confidence intervals from quantum methods compared to classical sampling.*
 
-    ```bash
-    conda activate quantum
-    ```
+---
 
-## 🔑 Configuration (API Key)
+### Absolute Error Analysis
 
-To run the hardware execution section, you must provide your IBM Quantum API Token securely.
+![Absolute Error](results/abs_error_vs_baseline.png)
 
-1. Create a file named `.env` in the root directory of this project.
-2. Add your token to the file in the following format:
+*Absolute error relative to the true discretized baseline across different estimation methods and configurations.*
 
-    ```text
-    IBM_QUANTUM_KEY=your_actual_api_key_here
-    IBM_QUANTUM_INSTANCE=your_ibm_quantum_instance_name_here
-    ```
+---
 
-## 🚀 How to Run
+### Hardware Execution Results
 
-1. **Launch Jupyter:**
-    Make sure your `quantum` environment is active.
+| Configuration | Estimated Price | 95% CI |
+|---------------|-----------------|--------|
+| Classical MC (10M samples) | $0.170 | — |
+| IAE (Ideal Simulation) | $0.168 | [0.161, 0.174] |
+| 3Q IAE (IBM `ibm_fez`) | $0.243 | [0.219, 0.266] |
 
-    ```bash
-    jupyter notebook
-    ```
+> **Note**: Hardware results show deviation due to NISQ noise (decoherence, gate errors). The 3-qubit simplified circuit demonstrates the algorithm's execution on real hardware while highlighting current limitations.
 
-2. **Run the Analysis:**
-    Open `Option_Pricing.ipynb` and run all cells.
+---
 
-    * **Note for Google Colab Users:** The notebook includes a `!pip install` cell at the top. Uncomment and run this cell if you are using Colab instead of a local Conda environment.*
+## Repository Structure
 
-## 📚 References
+| File/Directory | Description |
+|----------------|-------------|
+| `option_pricing.ipynb` | Main analysis notebook with all experiments |
+| `Final_Report.pdf` | Complete project report with methodology and findings |
+| `utils/` | Reusable Python utilities for QAE experiments |
+| `results/` | Convergence data (JSONL) and visualization plots |
+| `environment.yml` | Conda environment for reproducibility |
 
-* [1] Stamatopoulos, N., et al. "Option Pricing using Quantum Computers." *arXiv preprint arXiv:1905.02666* (2019).
-* [2] Qiskit Finance Tutorials: [Option Pricing](https://qiskit-community.github.io/qiskit-finance/tutorials/01_european_call_option_pricing.html)
+---
 
-## 👥 Team Members
+## Setup & Installation
 
-* **Dima Golubenko** - Quantum Implementation Specialist
-* **Navnith Bharadwaj** - Classical & Analysis Specialist
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/Astatium5/Quantum-Option-Pricing.git
+cd Quantum-Option-Pricing
+```
+
+### 2. Create the Conda environment
+
+```bash
+conda env create -f environment.yml
+conda activate quantum-option-pricing
+```
+
+### 3. Configure IBM Quantum (optional, for hardware runs)
+
+Create a `.env` file with your credentials:
+
+```text
+IBM_QUANTUM_KEY=your_actual_api_key_here
+IBM_QUANTUM_INSTANCE=your_ibm_quantum_instance_name_here
+```
+
+### 4. Run the notebook
+
+```bash
+jupyter notebook option_pricing.ipynb
+```
+
+> **Google Colab**: Uncomment the `!pip install` cell at the top if using Colab.
+
+---
+
+## References
+
+1. Stamatopoulos, N., et al. ["Option Pricing using Quantum Computers."](https://arxiv.org/abs/1905.02666) *arXiv:1905.02666* (2019)
+2. [Qiskit Finance — European Call Option Pricing Tutorial](https://qiskit-community.github.io/qiskit-finance/tutorials/01_european_call_option_pricing.html)
+
+---
+
+## Team
+
+| Name | Role |
+|------|------|
+| **Dima Golubenko** | Quantum Implementation Specialist |
+| **Navnith Bharadwaj** | Classical & Analysis Specialist |
+
+---
+
+## License
+
+This project is licensed under the MIT License — see [LICENSE](LICENSE) for details.

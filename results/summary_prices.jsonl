@@ -1,6 +1,6 @@
 {"Method": "Classical MC (benchmark)", "Estimate": 0.1696360207397794, "CI Low": NaN, "CI High": NaN, "samples": 10000000}
-{"Method": "IAE (StatevectorSampler, ideal, manually constructed circuit)", "Estimate": 0.16755546183430506, "CI Low": 0.1611315333858794, "CI High": 0.17397939028273054, "circuit_width": 5}
-{"Method": "IAE (StatevectorSampler, ideal, library circuit)", "Estimate": 0.16688974146916608, "CI Low": 0.1594965662445413, "CI High": 0.17428291669379084, "circuit_width": 7}
+{"Method": "IAE (Ideal SV, manual circuit)", "Estimate": 0.16755546183430506, "CI Low": 0.1611315333858794, "CI High": 0.17397939028273054, "circuit_width": 5}
+{"Method": "IAE (Ideal SV, library circuit)", "Estimate": 0.16688974146916608, "CI Low": 0.1594965662445413, "CI High": 0.17428291669379084, "circuit_width": 7}
 {"Method": "3Q IAE (Noisy Aer, ibm_fez)", "Estimate": 0.24913304759128935, "CI Low": 0.2255248246065466, "CI High": 0.2727412705760322, "shots": 8192, "circuit_width": 3}
 {"Method": "3Q IAE (IBM Hardware, ibm_fez)", "Estimate": 0.2426767805039991, "CI Low": 0.21910902959024378, "CI High": 0.2662445314177544, "shots": 8192, "circuit_width": 3}
 {"Method": "IAE (5q) Noisy Aer (ibm_fez)", "Estimate": 0.2092939811322163, "CI Low": 0.17897622850204364, "CI High": 0.23961173376238895, "shots": 8192, "circuit_width": 5}

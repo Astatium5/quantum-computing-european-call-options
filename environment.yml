@@ -1,4 +1,4 @@
-name: quantum
+name: quantum-option-pricing
 channels:
   - conda-forge
 dependencies:
@@ -19,6 +19,7 @@ dependencies:
       - qiskit-aer
       - qiskit-ibm-runtime
       - matplotlib
+      - tikzplotlib
       - numpy
       - pylatexenc
       - python-dotenv

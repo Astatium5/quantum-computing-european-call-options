@@ -1,10 +1,22 @@
+"""Utility helpers for Quantum Option Pricing experiments.
+
+This module provides reusable components for:
+- Quantum sampling with hardware-safe shot injection (NISQ-compatible)
+- Circuit construction for 3-qubit approximation experiments
+- Iterative Amplitude Estimation (IAE) experiment runners
+- Statistical analysis and convergence helpers
+
+The utilities support both simulator (Aer) and real IBM Quantum hardware backends,
+handling shot metadata normalization and session management transparently.
+"""
+
 from __future__ import annotations
 
 import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -29,14 +41,29 @@ except Exception:  # pragma: no cover - optional dependency guard
     IBMBackend = None  # type: ignore
 
 
+# =============================================================================
+# Sampling Utilities
+# =============================================================================
+
+
 class _JobWrap:
-    """Wraps a job to patch missing shots metadata in pub results."""
+    """Wraps a Sampler job to inject missing shots metadata.
+
+    Some backends (especially IBM Runtime primitives) may not populate
+    the 'shots' field in result metadata. This wrapper ensures consistent
+    metadata for downstream processing.
+
+    Args:
+        job: The underlying sampler job to wrap.
+        forced_shots: Number of shots to inject into metadata if missing.
+    """
 
     def __init__(self, job, forced_shots: int):
         self._job = job
         self._shots = int(forced_shots)
 
     def result(self, *args, **kwargs):
+        """Get job result with shots metadata guaranteed."""
         res = self._job.result(*args, **kwargs)
         try:
             for pubres in res:
@@ -49,20 +76,50 @@ class _JobWrap:
 
 
 class SamplerWithShots:
-    """Force shots into SamplerV2 and normalize metadata."""
+    """Wrapper that enforces a fixed shot count for SamplerV2.
+
+    Ensures consistent shot counts across different execution contexts
+    and normalizes metadata in results.
+
+    Args:
+        base_sampler: The underlying SamplerV2 instance to wrap.
+        forced_shots: Fixed number of shots to use for all executions.
+
+    Example:
+        >>> sampler = SamplerWithShots(BackendSamplerV2(backend), 8192)
+        >>> job = sampler.run([(circuit,)])
+    """
 
     def __init__(self, base_sampler, forced_shots: int):
         self._base = base_sampler
         self._shots = int(forced_shots)
 
     def run(self, pubs, **kwargs):
+        """Run circuits with enforced shot count."""
         kwargs.pop("shots", None)
         job = self._base.run(pubs, shots=self._shots, **kwargs)
         return _JobWrap(job, self._shots)
 
 
-def sampler_with_forced_shots(backend, shots: int):
-    """Convenience factory for Sampler (hardware-safe) with fixed shots."""
+def sampler_with_forced_shots(backend, shots: int) -> SamplerWithShots:
+    """Create a hardware-safe Sampler with fixed shot count.
+
+    Automatically detects IBM Quantum backends and configures the appropriate
+    sampler type (SamplerV2 for hardware, BackendSamplerV2 for simulators).
+    Handles session creation for paid plans and falls back to session-less
+    execution for open/free tier accounts.
+
+    Args:
+        backend: Qiskit backend (AerSimulator or IBM Quantum backend).
+        shots: Fixed number of shots to use for all circuit executions.
+
+    Returns:
+        SamplerWithShots: Configured sampler with enforced shot count.
+
+    Example:
+        >>> from qiskit_aer import AerSimulator
+        >>> sampler = sampler_with_forced_shots(AerSimulator(), 8192)
+    """
     shots = int(shots)
 
     def _is_ibm_backend(obj) -> bool:
@@ -87,13 +144,8 @@ def sampler_with_forced_shots(backend, shots: int):
         if session is not None:
             base_sampler = SamplerV2(session=session)
         else:
-            # Session-less path (for open/free plan). Provide backend via mode + options.
-            name = getattr(backend, "name", None) or getattr(backend, "backend_name", None)
-            # Newer qiskit-ibm-runtime SamplerOptions do NOT accept default_backend/backend.
-            # Passing an empty dict keeps validation happy; the backend is already set via mode.
+            # Session-less path (for open/free plan).
             opts = {}
-
-            # Pass backend via mode to satisfy SamplerV2 requirements.
             base_sampler = SamplerV2(mode=backend, options=opts)
     else:
         base_sampler = BackendSamplerV2(backend=backend)
@@ -111,6 +163,16 @@ def _extract_counts_from_pub(pub) -> dict:
 
 
 def binom_ci(p: float, shots: int, z: float = 1.96) -> Tuple[float, float]:
+    """Compute a normal-approximation confidence interval for binomial proportion.
+
+    Args:
+        p: Estimated probability (between 0 and 1).
+        shots: Number of samples (shots) used for estimation.
+        z: Z-score for confidence level (default 1.96 for 95% CI).
+
+    Returns:
+        Tuple of (lower, upper) bounds, clipped to [0, 1].
+    """
     shots = max(int(shots), 1)
     se = float(np.sqrt(max(p * (1 - p), 1e-12) / shots))
     lo = float(np.clip(p - z * se, 0.0, 1.0))
@@ -119,7 +181,15 @@ def binom_ci(p: float, shots: int, z: float = 1.96) -> Tuple[float, float]:
 
 
 class CountingSampler:
-    """Wrap a sampler to track total pubs submitted (for sweeps)."""
+    """Sampler wrapper that tracks total circuits and calls submitted.
+
+    Useful for budget accounting in convergence experiments where you need
+    to track the total computational cost across multiple IAE runs.
+
+    Attributes:
+        sampler_calls: Number of times run() was called.
+        pubs_total: Total number of circuits (pubs) submitted across all calls.
+    """
 
     def __init__(self, base, forced_shots: int):
         self.base = base
@@ -127,10 +197,12 @@ class CountingSampler:
         self.reset()
 
     def reset(self):
+        """Reset call counters to zero."""
         self.sampler_calls = 0
         self.pubs_total = 0
 
     def run(self, pubs, **kwargs):
+        """Run circuits while tracking submission counts."""
         pubs_list = list(pubs)
         self.sampler_calls += 1
         self.pubs_total += len(pubs_list)
@@ -138,8 +210,26 @@ class CountingSampler:
         return self.base.run(pubs_list, shots=self.forced_shots, **kwargs)
 
 
+# =============================================================================
+# Circuit Building
+# =============================================================================
+
+
 @dataclass
 class ThreeQComponents:
+    """Container for 3-qubit option pricing circuit components.
+
+    The 3-qubit circuit is a simplified version of the full amplitude estimation
+    circuit, suitable for NISQ hardware experiments due to reduced depth.
+
+    Attributes:
+        measured: Circuit with final measurement on objective qubit.
+        nominal: Circuit without measurements (for statevector simulation).
+        post_process: Function to convert amplitude to discounted expected payoff.
+        p1_ideal: Ideal probability of measuring |1> on objective qubit.
+        objective_qubit: Index of the qubit encoding the payoff.
+    """
+
     measured: QuantumCircuit
     nominal: QuantumCircuit
     post_process: Callable[[float], float]
@@ -158,9 +248,27 @@ def build_3q_components(
     time_to_maturity: float,
     c_approx: float = 0.25,
 ) -> ThreeQComponents:
-    """
-    Construct the 3-qubit approximation circuit and post-processing used in the paper.
-    Returns both measured and measurement-free versions plus helpers.
+    """Construct the 3-qubit approximation circuit for option pricing.
+
+    Implements the simplified circuit from Stamatopoulos et al. (2019) for
+    European call option pricing. Uses 2 qubits for price distribution and
+    1 qubit for payoff encoding.
+
+    Args:
+        mu: Mean of the log-normal distribution (log of expected price).
+        sigma: Standard deviation of the log-normal distribution.
+        low: Lower bound of the price discretization grid.
+        high: Upper bound of the price discretization grid.
+        strike_price: Strike price K of the European call option.
+        risk_free_rate: Risk-free interest rate r (annualized).
+        time_to_maturity: Time to maturity T (in years).
+        c_approx: Approximation parameter for payoff encoding (default 0.25).
+
+    Returns:
+        ThreeQComponents containing measured/nominal circuits and helpers.
+
+    Raises:
+        RuntimeError: If the payoff range is degenerate (all zeros).
     """
     num_state = 2
     objective_qubit = 2
@@ -222,11 +330,28 @@ def build_3q_components(
 
 
 def make_3q_problem(components: ThreeQComponents) -> EstimationProblem:
+    """Create an EstimationProblem from 3-qubit components.
+
+    Wraps the ThreeQComponents into a Qiskit EstimationProblem suitable
+    for use with IterativeAmplitudeEstimation.
+
+    Args:
+        components: Built 3-qubit circuit components.
+
+    Returns:
+        EstimationProblem configured for amplitude estimation.
+    """
     return EstimationProblem(
         state_preparation=components.nominal,
         objective_qubits=[components.objective_qubit],
         post_processing=components.post_process,
     )
+
+
+# =============================================================================
+# Experiment Runners
+# =============================================================================
+
 
 def run_iae_experiment(
     *,
@@ -243,6 +368,37 @@ def run_iae_experiment(
     use_counting_sampler: bool = False,
     alpha: float = 0.05,
 ) -> dict:
+    """Run an Iterative Amplitude Estimation experiment.
+
+    Executes IAE on the given problem and returns the estimated price
+    with confidence intervals.
+
+    Args:
+        backend: Qiskit backend to execute circuits on.
+        pricing: Object with interpret(result) method for price extraction.
+        problem: EstimationProblem defining the amplitude to estimate.
+        shots: Number of shots per circuit execution.
+        epsilon: Target precision for IAE algorithm.
+        label: Human-readable label for this experiment run.
+        sampler_factory: Optional factory function(backend) -> sampler.
+        pm: Optional pass manager for transpilation.
+        log_method: Optional method name for logging.
+        log_fn: Optional logging function.
+        use_counting_sampler: If True, wrap sampler with CountingSampler.
+        alpha: Significance level for confidence intervals (default 0.05).
+
+    Returns:
+        Dictionary containing:
+        - label: Experiment label
+        - estimate: Computed option price
+        - ci: Tuple (ci_low, ci_high) confidence interval
+        - result: Raw IAE result object
+        - pm: Pass manager used
+        - tracker: CountingSampler if use_counting_sampler else None
+
+    Raises:
+        ValueError: If pricing object lacks interpret() method.
+    """
     pm = pm or None
     # Default sampler: hardware-safe with forced shots
     sampler_factory = sampler_factory or (lambda b: sampler_with_forced_shots(b, shots))
@@ -292,7 +448,19 @@ def run_iae_experiment(
 
 
 def wilson_interval(k: int, n: int, z: float = 1.96) -> Tuple[float, float]:
-    """Wilson score interval for a binomial proportion."""
+    """Compute Wilson score interval for a binomial proportion.
+
+    The Wilson interval is more accurate than the normal approximation,
+    especially for proportions near 0 or 1, or small sample sizes.
+
+    Args:
+        k: Number of successes (positive outcomes).
+        n: Total number of trials.
+        z: Z-score for confidence level (default 1.96 for 95% CI).
+
+    Returns:
+        Tuple of (lower, upper) bounds for the true proportion.
+    """
     if n <= 0:
         return (np.nan, np.nan)
     p = k / n
@@ -303,8 +471,23 @@ def wilson_interval(k: int, n: int, z: float = 1.96) -> Tuple[float, float]:
 
 
 def direct_sample_problem_price(backend, pm, problem: EstimationProblem, shots: int):
-    """
-    Direct sampling matched to the SAME "good-event" as IAE.
+    """Estimate option price via direct sampling (no amplitude estimation).
+
+    Uses simple Monte Carlo sampling to estimate the amplitude by counting
+    the fraction of shots where the objective qubit is measured as |1>.
+    This provides a baseline for comparison with QAE methods.
+
+    Args:
+        backend: Qiskit backend to execute the circuit.
+        pm: Pass manager for transpilation.
+        problem: EstimationProblem with state_preparation circuit.
+        shots: Number of measurement shots.
+
+    Returns:
+        Tuple of (price_estimate, ci_low, ci_high, debug_info) where:
+        - price_estimate: Post-processed price from measured amplitude
+        - ci_low/ci_high: Wilson confidence interval bounds
+        - debug_info: Dict with k, shots, amp_hat, top_counts, key_ones
     """
     shots = int(shots)
     obj = _get_objective_qubits(problem)
@@ -350,7 +533,21 @@ def _get_objective_qubits(problem) -> List[int]:
 
 
 def quantum_discretized_baseline(problem: EstimationProblem) -> float:
-    """Exact expectation for the discretized quantum model."""
+    """Compute exact expectation value for the discretized quantum model.
+
+    Uses statevector simulation to compute the true expected payoff for
+    the discretized distribution encoded in the quantum circuit. This
+    provides the ground truth for comparing estimation methods.
+
+    Args:
+        problem: EstimationProblem containing the state preparation circuit.
+
+    Returns:
+        Exact post-processed expected value for the discretized model.
+
+    Raises:
+        ValueError: If problem.state_preparation is not found.
+    """
     A = getattr(problem, "state_preparation", None)
     if A is None:
         raise ValueError("problem.state_preparation not found")
@@ -382,19 +579,31 @@ def _extract_circuit_from_pub(pub):
 
 
 class QueryCountingSamplerV2:
-    """
-    Wrapper around BackendSamplerV2 that:
-      - injects shots if missing
-      - counts A-calls budget: shots * (2*m + 1)
-      - tries to infer m (Grover power) from metadata/name; falls back to depth heuristic
+    """Sampler wrapper that tracks total A-operator calls (oracle queries).
+
+    Essential for fair convergence comparisons between classical Monte Carlo
+    and Quantum Amplitude Estimation. Tracks the computational budget as:
+    A-calls = shots * (2m + 1), where m is the Grover iteration power.
+
+    Attempts to infer the Grover power from circuit metadata or naming
+    conventions, falling back to depth-based heuristics.
+
+    Attributes:
+        a_calls: Total A-operator calls (oracle queries) accumulated.
+        circuits_total: Number of circuits submitted.
+        shots_total: Total shots across all circuits.
+        max_power: Maximum Grover power (m) seen across all circuits.
+        unknown_power_circuits: Circuits where power couldn't be inferred.
     """
 
     def __init__(self, base_sampler, default_shots: int):
+        """Initialize with base sampler and default shot count."""
         self.base = base_sampler
         self.default_shots = int(default_shots)
         self.reset()
 
     def reset(self):
+        """Reset all counters to zero."""
         self.a_calls = 0.0
         self.circuits_total = 0
         self.shots_total = 0
@@ -404,6 +613,7 @@ class QueryCountingSamplerV2:
         self.unknown_examples = []
 
     def _infer_power(self, qc):
+        """Infer Grover power from circuit metadata or name."""
         md = getattr(qc, "metadata", None) or {}
         for k in ("grover_power", "power", "m", "k", "num_iterations", "iterations"):
             if k in md and md[k] is not None:
@@ -462,7 +672,23 @@ class QueryCountingSamplerV2:
         return self.base.run(pubs, **kwargs)
 
 
+# =============================================================================
+# Data Analysis Helpers
+# =============================================================================
+
+
 def load_jsonl_robust(path: Path) -> pd.DataFrame:
+    """Load a JSONL file with error recovery for malformed lines.
+
+    Handles common issues like concatenated JSON objects (missing newlines)
+    by attempting to split and parse individual objects.
+
+    Args:
+        path: Path to the JSONL file.
+
+    Returns:
+        DataFrame with one row per successfully parsed JSON object.
+    """
     rows = []
     with open(path, "r", encoding="utf-8") as f:
         for raw in f:
@@ -484,6 +710,18 @@ def load_jsonl_robust(path: Path) -> pd.DataFrame:
 
 
 def fit_loglog_slope(x: Sequence[float], y: Sequence[float]) -> float:
+    """Fit a power-law slope to log-log data.
+
+    Computes: log(y) = b * log(x) + c, returning the exponent b.
+    Filters out non-positive and non-finite values before fitting.
+
+    Args:
+        x: Independent variable values (e.g., budget or samples).
+        y: Dependent variable values (e.g., RMSE error).
+
+    Returns:
+        Fitted slope (exponent) b, or NaN if insufficient data.
+    """
     x = np.asarray(x, float)
     y = np.asarray(y, float)
     m = np.isfinite(x) & np.isfinite(y) & (x > 0) & (y > 0)
@@ -496,6 +734,18 @@ def fit_loglog_slope(x: Sequence[float], y: Sequence[float]) -> float:
 
 
 def summarize_rmse(dfi: pd.DataFrame, baseline: float) -> pd.DataFrame:
+    """Compute RMSE and error quantiles grouped by method family and budget.
+
+    Calculates error metrics relative to a baseline value for convergence
+    analysis across different estimation methods.
+
+    Args:
+        dfi: DataFrame with columns 'Estimate', 'family', 'budget'.
+        baseline: True value to compute errors against.
+
+    Returns:
+        DataFrame with columns: family, budget, rmse, p16, p84, n.
+    """
     dfi = dfi.copy()
     dfi["err"] = dfi["Estimate"] - float(baseline)
     dfi["abs_error"] = dfi["err"].abs()
@@ -510,8 +760,25 @@ def summarize_rmse(dfi: pd.DataFrame, baseline: float) -> pd.DataFrame:
     return out
 
 
-def slope_curve(M_ref: float, y_ref: float, exponent: float, M_min: float, M_max: float, num: int = 200):
-    """Return (M, y) for a slope guide anchored at (M_ref, y_ref) with exponent."""
+def slope_curve(
+    M_ref: float, y_ref: float, exponent: float, M_min: float, M_max: float, num: int = 200
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Generate a reference slope line for log-log convergence plots.
+
+    Creates points for y ~ M^exponent anchored at the reference point,
+    useful for visualizing expected O(M^-1) vs O(M^-0.5) scaling.
+
+    Args:
+        M_ref: Reference x-value (budget) for anchoring.
+        y_ref: Reference y-value (error) at M_ref.
+        exponent: Power-law exponent (e.g., -1 for quantum, -0.5 for classical).
+        M_min: Minimum x-value for the curve.
+        M_max: Maximum x-value for the curve.
+        num: Number of points to generate.
+
+    Returns:
+        Tuple of (M_array, y_array) for plotting.
+    """
     M = np.logspace(np.log10(M_min), np.log10(M_max), num)
     y = y_ref * (M_ref / M) ** exponent
     return M, y
